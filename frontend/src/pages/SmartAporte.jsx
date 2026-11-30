@@ -6,11 +6,16 @@ import {
   TrendingDown, Calculator, BarChart3, Building2,
 } from 'lucide-react'
 import { calcularSmartAporte } from '../utils/smartAporte'
+import { calcularPosicoes, inferirTipo } from '../utils/calcularPosicoes'
 import { formatBRL } from '../utils/formatters'
 import { useCorretora } from '../contexts/CorretoraContext'
 import Header from '../components/Header'
 import BarraFiltroCorretora from '../components/BarraFiltroCorretora'
 import SortableTh from '../components/SortableTh'
+
+const STORAGE_KEY_METAS = 'rentaflow.smartAporte.metasClasse'
+const formatPct = (v) => `${((Number(v) || 0) * 100).toFixed(1)}%`
+const formatNomeClasse = (tipo) => (tipo === 'Acao' ? 'Ação' : tipo)
 
 export default function SmartAporte() {
   const navigate = useNavigate()
@@ -83,6 +88,25 @@ export default function SmartAporte() {
 
   const [todasOperacoesBrutas, setTodasOperacoesBrutas] = useState([])
   const [carteiraBruta, setCarteiraBruta] = useState([])
+  const [dividendos, setDividendos] = useState([])
+
+  const [usarMetas, setUsarMetas] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY_METAS) || 'null')
+      return Boolean(saved?.usar)
+    } catch {
+      return false
+    }
+  })
+
+  const [metasClasse, setMetasClasse] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(STORAGE_KEY_METAS) || 'null')
+      return saved?.metas && typeof saved.metas === 'object' ? saved.metas : null
+    } catch {
+      return null
+    }
+  })
 
   useEffect(() => {
     carregarDados()
@@ -92,19 +116,25 @@ export default function SmartAporte() {
     setLoading(true)
     setErro(null)
     try {
-      const [carteiraRes, ativosRes, operacoesRes] = await Promise.all([
+      const [carteiraRes, ativosRes, operacoesRes, dividendosRes] = await Promise.all([
         supabase.from('carteira').select('ticker, qtde_ideal'),
         supabase.from('ativos').select('ticker, tipo, razao_social, preco, dy, pvp'),
-        supabase.from('operacoes').select('ticker, quantidade, preco_unitario, operacao, corretora_id'),
+        supabase
+          .from('operacoes')
+          .select('ticker, quantidade, preco_unitario, operacao, corretora_id, data')
+          .order('data', { ascending: true }),
+        supabase.from('dividendos').select('ticker, valor, quantidade, data_pagamento'),
       ])
 
       if (carteiraRes.error) throw carteiraRes.error
       if (ativosRes.error) throw ativosRes.error
       if (operacoesRes.error) throw operacoesRes.error
+      if (dividendosRes.error) throw dividendosRes.error
 
       setCarteiraBruta(carteiraRes.data || [])
       setAtivosBase(ativosRes.data || [])
       setTodasOperacoesBrutas(operacoesRes.data || [])
+      setDividendos(dividendosRes.data || [])
     } catch (err) {
       setErro('Erro ao carregar dados: ' + err.message)
     } finally {
@@ -112,37 +142,169 @@ export default function SmartAporte() {
     }
   }
 
-  // Atualiza operações e carteira com base no filtro de corretora
-  useEffect(() => {
-    const ops = corretoraSelecionada === 'todas'
+  const opsVisao = useMemo(() => {
+    return corretoraSelecionada === 'todas'
       ? todasOperacoesBrutas
       : todasOperacoesBrutas.filter(op => String(op.corretora_id) === String(corretoraSelecionada))
+  }, [todasOperacoesBrutas, corretoraSelecionada])
 
-    // 1. Consolida o saldo atual de cada ticker
-    const saldos = ops.reduce((acc, op) => {
-      const qtd = parseFloat(op.quantidade)
-      if (!acc[op.ticker]) acc[op.ticker] = 0
-      acc[op.ticker] += op.operacao === 'COMPRA' ? qtd : -qtd
-      return acc
-    }, {})
+  // Atualiza operações e carteira com base no filtro de corretora
+  useEffect(() => {
+    // 1. Consolida o saldo atual de cada ticker usando custo médio ponderado ordenado
+    const posicoes = calcularPosicoes(opsVisao)
 
     // 2. Filtra operações dos ativos ativos
-    const operacoesAtivas = ops.filter(op => {
-      const saldoArredondado = Math.round((saldos[op.ticker] || 0) * 1000) / 1000
+    const operacoesAtivas = opsVisao.filter(op => {
+      const saldoArredondado = Math.round(((posicoes[op.ticker]?.qtde) || 0) * 1000) / 1000
       return saldoArredondado > 0
     })
 
     // 3. Filtra itens da carteira que têm saldo nesta corretora (ou todos se consolidado)
     let cart = carteiraBruta
     if (corretoraSelecionada !== 'todas') {
-      const tickersAtivos = Object.keys(saldos).filter(t => (Math.round(saldos[t] * 1000) / 1000) > 0)
+      const tickersAtivos = Object.keys(posicoes).filter(t => (Math.round(posicoes[t].qtde * 1000) / 1000) > 0)
       cart = carteiraBruta.filter(c => tickersAtivos.includes(c.ticker))
     }
 
     setCarteira(cart)
     setOperacoes(operacoesAtivas)
     setResultado(null)
-  }, [todasOperacoesBrutas, carteiraBruta, corretoraSelecionada])
+  }, [opsVisao, carteiraBruta, corretoraSelecionada])
+
+  const { ativosConsideradosVisao, excluidosVisao } = useMemo(() => {
+    const posicoes = calcularPosicoes(opsVisao)
+    const carteiraSet = new Set(carteira.map(c => c.ticker))
+    const baseMap = {}
+    for (const a of ativosBase) {
+      baseMap[a.ticker] = a
+    }
+
+    const considerados = []
+    const excluidos = []
+
+    for (const [ticker, pos] of Object.entries(posicoes)) {
+      if (pos.qtde <= 0) continue
+      if (!carteiraSet.has(ticker)) {
+        excluidos.push({ ticker, motivo: 'não cadastrado na carteira' })
+        continue
+      }
+      const base = baseMap[ticker] || {}
+      const preco = Number(base.preco) || 0
+      if (preco <= 0) {
+        excluidos.push({ ticker, motivo: 'sem cotação' })
+        continue
+      }
+      considerados.push({
+        ticker,
+        tipo: inferirTipo(ticker, base.tipo),
+        valor_atual: pos.qtde * preco,
+      })
+    }
+
+    return { ativosConsideradosVisao: considerados, excluidosVisao: excluidos }
+  }, [opsVisao, carteira, ativosBase])
+
+  const pesosAtuaisPorClasse = useMemo(() => {
+    const total = ativosConsideradosVisao.reduce((s, a) => s + a.valor_atual, 0)
+    const mapa = {}
+    for (const a of ativosConsideradosVisao) {
+      mapa[a.tipo] = (mapa[a.tipo] || 0) + a.valor_atual
+    }
+    return Object.entries(mapa)
+      .map(([tipo, valor]) => ({
+        tipo,
+        valor,
+        pct: total > 0 ? (valor / total) * 100 : 0,
+      }))
+      .sort((a, b) => b.pct - a.pct)
+  }, [ativosConsideradosVisao])
+
+  useEffect(() => {
+    if (metasClasse === null && pesosAtuaisPorClasse.length > 0) {
+      const iniciais = {}
+      for (const c of pesosAtuaisPorClasse) {
+        iniciais[c.tipo] = Math.round(c.pct)
+      }
+      setMetasClasse(iniciais)
+    }
+  }, [metasClasse, pesosAtuaisPorClasse])
+
+  useEffect(() => {
+    if (metasClasse === null) return
+    try {
+      localStorage.setItem(STORAGE_KEY_METAS, JSON.stringify({ usar: usarMetas, metas: metasClasse }))
+    } catch {
+      // ignora erro de armazenamento local
+    }
+  }, [usarMetas, metasClasse])
+
+  const somaMetasClasse = useMemo(() => {
+    return pesosAtuaisPorClasse.reduce((s, c) => s + Math.max(0, Number(metasClasse?.[c.tipo]) || 0), 0)
+  }, [pesosAtuaisPorClasse, metasClasse])
+
+  const rendaPorCota = useMemo(() => {
+    const porTicker = {}
+    for (const d of dividendos) {
+      if (!d.ticker || !d.data_pagamento) continue
+      const dataStr = String(d.data_pagamento).slice(0, 10)
+      if (!porTicker[d.ticker]) {
+        porTicker[d.ticker] = { ultimaData: dataStr, rows: [d] }
+      } else if (dataStr > porTicker[d.ticker].ultimaData) {
+        porTicker[d.ticker] = { ultimaData: dataStr, rows: [d] }
+      } else if (dataStr === porTicker[d.ticker].ultimaData) {
+        porTicker[d.ticker].rows.push(d)
+      }
+    }
+
+    const hojeMs = Date.now()
+    const baseMap = {}
+    for (const a of ativosBase) {
+      baseMap[a.ticker] = a
+    }
+
+    const mapa = {}
+    const todosTickers = new Set([...Object.keys(baseMap), ...Object.keys(porTicker)])
+    for (const ticker of todosTickers) {
+      const base = baseMap[ticker] || {}
+      const tipo = inferirTipo(ticker, base.tipo)
+      const preco = Number(base.preco) || 0
+      const dy = Number(base.dy) || 0
+      const estimativaDy = preco > 0 && dy > 0 ? (preco * (dy / 100)) / 12 : 0
+
+      let ultimaRenda = 0
+      let diffDias = Infinity
+      const infoDiv = porTicker[ticker]
+      if (infoDiv) {
+        let sumVal = 0
+        let sumQtde = 0
+        for (const r of infoDiv.rows) {
+          sumVal += Number(r.valor) || 0
+          sumQtde += Number(r.quantidade) || 0
+        }
+        if (sumQtde > 0 && sumVal > 0) {
+          ultimaRenda = sumVal / sumQtde
+        }
+        const dataMs = new Date(`${infoDiv.ultimaData}T00:00:00`).getTime()
+        if (!Number.isNaN(dataMs)) {
+          diffDias = (hojeMs - dataMs) / (1000 * 60 * 60 * 24)
+        }
+      }
+
+      if (tipo === 'FII') {
+        mapa[ticker] = ultimaRenda > 0 && diffDias <= 100 ? ultimaRenda : estimativaDy
+      } else {
+        mapa[ticker] = estimativaDy > 0 ? estimativaDy : ultimaRenda
+      }
+    }
+
+    return mapa
+  }, [dividendos, ativosBase])
+
+  const excluidosExibir = useMemo(() => {
+    if (!resultado) return excluidosVisao
+    const naoCadastrados = excluidosVisao.filter(e => e.motivo === 'não cadastrado na carteira')
+    return [...(resultado.excluidos || []), ...naoCadastrados]
+  }, [resultado, excluidosVisao])
 
 const handleCalcular = async () => {
     const valor = parseFloat(String(valorAporte).replace(',', '.'))
@@ -161,6 +323,8 @@ const handleCalcular = async () => {
         ativosBase,
         operacoes,
         valorAporte: valor,
+        metasClasse: usarMetas ? metasClasse : null,
+        rendaPorCota,
       })
 
       if (r.erro) {
@@ -169,16 +333,18 @@ const handleCalcular = async () => {
         return
       }
 
-      // 2. Grava a sugestão de qtde_ideal no Supabase para cada ativo
-      const promessasDeUpdate = r.ativos.map(ativo => 
-        supabase
-          .from('carteira')
-          .update({ qtde_ideal: ativo.qtde_ideal_calculada })
-          .eq('ticker', ativo.ticker)
-      )
+      // 2. Grava a sugestão de qtde_ideal no Supabase apenas na visão consolidada
+      if (corretoraSelecionada === 'todas') {
+        const promessasDeUpdate = r.ativos.map(ativo =>
+          supabase
+            .from('carteira')
+            .update({ qtde_ideal: ativo.qtde_ideal_calculada })
+            .eq('ticker', ativo.ticker)
+        )
 
-      // Aguarda todos os updates terminarem
-      await Promise.all(promessasDeUpdate)
+        // Aguarda todos os updates terminarem
+        await Promise.all(promessasDeUpdate)
+      }
 
       // 3. Atualiza a tela com o resultado
       setResultado(r)
@@ -242,13 +408,78 @@ const handleCalcular = async () => {
           </div>
 
           <div className="mt-4 flex flex-wrap gap-4 text-sm text-gray-500">
-            <span><strong>{carteira.length}</strong> ativos considerados</span>
+            <span><strong>{ativosConsideradosVisao.length}</strong> ativos considerados</span>
             <span>•</span>
-            <span><strong>{ativosBase.filter(a => a.preco > 0).length}</strong> com cotação</span>
+            <span><strong>{excluidosVisao.length}</strong> fora do cálculo</span>
             <span>•</span>
             <span><strong>{operacoes.length}</strong> operações {corretoraSelecionada !== 'todas' ? `na ${corretoraAtiva?.nome}` : 'totais'}</span>
           </div>
         </div>
+
+        {pesosAtuaisPorClasse.length > 0 && (
+          <div className="bg-white rounded-xl shadow-sm border p-5 mb-6">
+            <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+              <div className="flex items-center gap-3">
+                <h3 className="text-sm font-semibold text-gray-800">Metas por classe</h3>
+                <label className="inline-flex items-center gap-2 text-sm text-gray-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={usarMetas}
+                    onChange={(e) => setUsarMetas(e.target.checked)}
+                    className="rounded border-gray-300 text-green-600 focus:ring-green-500"
+                  />
+                  Usar metas por classe
+                </label>
+              </div>
+              {usarMetas && (
+                <span className={`text-xs font-medium ${
+                  Math.abs(somaMetasClasse - 100) > 0.01 ? 'text-orange-600' : 'text-green-700'
+                }`}>
+                  {Math.abs(somaMetasClasse - 100) > 0.01
+                    ? `Soma: ${somaMetasClasse}% — será normalizado`
+                    : 'Soma: 100%'}
+                </span>
+              )}
+            </div>
+
+            <div className={`grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3 ${!usarMetas ? 'opacity-60' : ''}`}>
+              {pesosAtuaisPorClasse.map(c => (
+                <div key={c.tipo} className="border rounded-lg p-3 bg-gray-50">
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-xs font-semibold text-gray-700">{formatNomeClasse(c.tipo)}</span>
+                    <span className="text-[11px] text-gray-500">atual {c.pct.toFixed(1).replace('.', ',')}%</span>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <input
+                      type="number"
+                      min="0"
+                      max="100"
+                      step="1"
+                      disabled={!usarMetas}
+                      value={metasClasse?.[c.tipo] ?? ''}
+                      onChange={(e) => {
+                        const val = e.target.value === '' ? '' : Math.max(0, Number(e.target.value))
+                        setMetasClasse(prev => ({ ...(prev || {}), [c.tipo]: val }))
+                      }}
+                      className="w-full px-2 py-1 border border-gray-300 rounded text-sm font-medium bg-white disabled:bg-gray-100"
+                    />
+                    <span className="text-xs text-gray-500">%</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {excluidosExibir.length > 0 && (
+          <div className="bg-yellow-50 border border-yellow-200 rounded-xl p-4 mb-6 flex items-start gap-3">
+            <AlertTriangle className="text-yellow-600 flex-shrink-0 mt-0.5" size={18} />
+            <div className="text-yellow-800 text-sm">
+              <strong>Fora do cálculo:</strong>{' '}
+              {excluidosExibir.map(e => `${e.ticker} (${e.motivo})`).join(', ')}
+            </div>
+          </div>
+        )}
 
         {erro && (
           <div className="bg-red-50 border border-red-200 rounded-xl p-4 mb-6 flex items-start gap-3">
@@ -259,7 +490,7 @@ const handleCalcular = async () => {
 
         {resultado && resultado.stats && (
           <>
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-3">
               <CardStats
                 label="Patrimônio atual"
                 valor={formatBRL(resultado.stats.patrimonio_atual)}
@@ -280,7 +511,48 @@ const handleCalcular = async () => {
                 valor={formatBRL(resultado.stats.valor_restante)}
                 cor="text-yellow-700"
               />
+              <CardStats
+                label="Renda mensal extra"
+                valor={resultado.stats.renda_mensal_extra > 0 ? `${formatBRL(resultado.stats.renda_mensal_extra)}/mês` : '—'}
+                cor="text-emerald-700"
+              />
             </div>
+
+            {corretoraSelecionada !== 'todas' ? (
+              <p className="text-xs text-gray-500 mb-6">
+                Quantidades ideais não foram salvas (visão filtrada por corretora). Use &apos;Todas as Corretoras&apos; para gravar alvos.
+              </p>
+            ) : (
+              <div className="mb-6" />
+            )}
+
+            {resultado.stats.classes && resultado.stats.classes.length > 0 && (
+              <div className="bg-white rounded-xl shadow-sm border p-5 mb-6">
+                <h3 className="text-sm font-semibold text-gray-800 mb-3">Distribuição por classe</h3>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead>
+                      <tr className="border-b text-gray-500 text-left">
+                        <th className="py-1.5 px-2">Classe</th>
+                        <th className="py-1.5 px-2 text-right">Atual</th>
+                        <th className="py-1.5 px-2 text-right">Meta</th>
+                        <th className="py-1.5 px-2 text-right">Após aporte</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {resultado.stats.classes.map(cl => (
+                        <tr key={cl.tipo} className="border-b last:border-b-0">
+                          <td className="py-1.5 px-2 font-medium text-gray-800">{formatNomeClasse(cl.tipo)}</td>
+                          <td className="py-1.5 px-2 text-right text-gray-600">{formatPct(cl.peso_real)}</td>
+                          <td className="py-1.5 px-2 text-right text-gray-600">{formatPct(cl.peso_meta)}</td>
+                          <td className="py-1.5 px-2 text-right font-semibold text-green-700">{formatPct(cl.peso_pos_aporte)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
 
             <div className="bg-white rounded-xl shadow-sm border mb-6">
               <div className="border-b flex">
@@ -336,6 +608,7 @@ const handleCalcular = async () => {
                           <SortableTh label="Total" sortKey="valor" sortConfig={sortCompras} onSort={handleSortCompras} align="right" />
                           <SortableTh label="DY" sortKey="dy" sortConfig={sortCompras} onSort={handleSortCompras} align="right" />
                           <SortableTh label="P/VP" sortKey="pvp" sortConfig={sortCompras} onSort={handleSortCompras} align="right" />
+                          <SortableTh label="Renda/mês" sortKey="renda_mensal" sortConfig={sortCompras} onSort={handleSortCompras} align="right" />
                         </tr>
                       </thead>
                       <tbody>
@@ -348,7 +621,14 @@ const handleCalcular = async () => {
                                 'bg-blue-100 text-blue-700'
                               }`}>{c.tipo}</span>
                             </td>
-                            <td className="py-2 text-right font-medium">{c.cotas}</td>
+                            <td className="py-2 text-right font-medium">
+                              {c.cotas}
+                              {c.cotas_extra > 0 && (
+                                <span className="ml-1 text-xs font-normal text-emerald-700">
+                                  (+{c.cotas_extra} sobra)
+                                </span>
+                              )}
+                            </td>
                             <td className="py-2 text-right">{formatBRL(c.preco)}</td>
                             <td className="py-2 text-right font-bold text-green-700">
                               {formatBRL(c.valor)}
@@ -359,6 +639,9 @@ const handleCalcular = async () => {
                             <td className="py-2 text-right">
                               {c.pvp ? c.pvp.toFixed(2) : '—'}
                             </td>
+                            <td className="py-2 text-right text-emerald-700 font-medium">
+                              {c.renda_mensal > 0 ? formatBRL(c.renda_mensal) : '—'}
+                            </td>
                           </tr>
                         ))}
                         <tr className="border-t-2 font-bold">
@@ -367,6 +650,9 @@ const handleCalcular = async () => {
                             {formatBRL(resultado.compras.reduce((s, c) => s + c.valor, 0))}
                           </td>
                           <td colSpan="2"></td>
+                          <td className="py-3 text-right text-emerald-700">
+                            {resultado.stats.renda_mensal_extra > 0 ? formatBRL(resultado.stats.renda_mensal_extra) : '—'}
+                          </td>
                         </tr>
                       </tbody>
                     </table>
@@ -469,7 +755,7 @@ const handleCalcular = async () => {
               <p>
                 Score = <code>défice × (1 + DY/100) × fator_pvp</code>.
                 Ativos com maior défice (mais distantes do alvo) e maior DY recebem prioridade.
-                Para FIIs com P/VP &gt; 1, aplicamos um fator de penalidade.
+                Para FIIs com P/VP &gt; 1, aplicamos um fator de penalidade. Quando ativadas, as metas por classe definem primeiro o alvo de cada classe e depois distribuem dentro dela; ao final, uma segunda rodada aproveita a sobra em cotas adicionais dos melhores candidatos. A renda mensal extra é estimada pelo último pagamento por cota nos FIIs (ou por <code>DY / 12</code> nos demais ativos).
               </p>
             </div>
           </>

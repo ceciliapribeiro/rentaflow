@@ -3,6 +3,8 @@
 // Portado de smart_aporte.py (sistema desktop RentaFlow)
 // ══════════════════════════════════════════════════════════════════
 
+import { inferirTipo } from './calcularPosicoes.js'
+
 // Parâmetros (mesmos do smart_aporte.py)
 const PARAMS = {
   // Compra
@@ -37,7 +39,17 @@ const PARAMS = {
 export function calcularPrecoMedio(operacoes) {
   const pm = {} // { ticker: { qtde, custo } }
 
-  for (const op of operacoes) {
+  // Ordena cronologicamente (COMPRA antes de VENDA na mesma data)
+  const opsOrdenadas = [...operacoes].sort((a, b) => {
+    const da = a.data ? String(a.data).slice(0, 10) : '9999-99-99'
+    const db = b.data ? String(b.data).slice(0, 10) : '9999-99-99'
+    if (da !== db) return da.localeCompare(db)
+    const ta = String(a.operacao || '').toUpperCase() === 'COMPRA' ? 0 : 1
+    const tb = String(b.operacao || '').toUpperCase() === 'COMPRA' ? 0 : 1
+    return ta - tb
+  })
+
+  for (const op of opsOrdenadas) {
     const t = op.ticker
     const q = Number(op.quantidade) || 0
     const p = Number(op.preco_unitario) || 0
@@ -52,8 +64,10 @@ export function calcularPrecoMedio(operacoes) {
       const pmAtual = pm[t].qtde > 0 ? pm[t].custo / pm[t].qtde : 0
       pm[t].qtde -= q
       pm[t].custo -= q * pmAtual
-      if (pm[t].qtde < 0) pm[t].qtde = 0
-      if (pm[t].custo < 0) pm[t].custo = 0
+      if (pm[t].qtde <= 0.0001) {
+        pm[t].qtde = 0
+        pm[t].custo = 0
+      }
     }
   }
 
@@ -95,6 +109,42 @@ function calcularPesosAlvo(ativos) {
   const total = Object.values(pesos).reduce((s, v) => s + v, 0)
   for (const t of Object.keys(pesos)) {
     pesos[t] = pesos[t] / total
+  }
+
+  return pesos
+}
+
+function calcularPesosAlvoPorClasse(ativos, metasClasse) {
+  if (!metasClasse || typeof metasClasse !== 'object') {
+    return calcularPesosAlvo(ativos)
+  }
+
+  const grupos = {}
+  for (const a of ativos) {
+    if (!grupos[a.tipo]) grupos[a.tipo] = []
+    grupos[a.tipo].push(a)
+  }
+
+  const classesPresentes = Object.keys(grupos)
+  let somaMetas = 0
+  const metasBrutas = {}
+  for (const tipo of classesPresentes) {
+    const val = Math.max(0, Number(metasClasse[tipo]) || 0)
+    metasBrutas[tipo] = val
+    somaMetas += val
+  }
+
+  if (somaMetas <= 0) {
+    return calcularPesosAlvo(ativos)
+  }
+
+  const pesos = {}
+  for (const tipo of classesPresentes) {
+    const fracaoClasse = metasBrutas[tipo] / somaMetas
+    const pesosInternos = calcularPesosAlvo(grupos[tipo])
+    for (const [ticker, pesoInterno] of Object.entries(pesosInternos)) {
+      pesos[ticker] = pesoInterno * fracaoClasse
+    }
   }
 
   return pesos
@@ -192,12 +242,20 @@ function avaliarVendas(ativo, pesoReal, pesoAlvo, dyMedioCarteira) {
 // FUNÇÃO PRINCIPAL — calcula a boleta completa
 // ══════════════════════════════════════════════════════════════════
 
-export function calcularSmartAporte({ carteira, ativosBase, operacoes, valorAporte }) {
+export function calcularSmartAporte({
+  carteira,
+  ativosBase,
+  operacoes,
+  valorAporte,
+  metasClasse = null,
+  rendaPorCota = {},
+}) {
   // 1. Calcula PM e Quantidade Real por ticker a partir do histórico
   const infoOperacoes = calcularPrecoMedio(operacoes)
 
   // 2. Monta lista enriquecida
   const ativos = []
+  const excluidos = []
   for (const c of carteira) {
     // Busca as informações reais das operações para esse ticker
     const info = infoOperacoes[c.ticker] || { pm_unitario: 0, qtde_real: 0 }
@@ -210,11 +268,14 @@ export function calcularSmartAporte({ carteira, ativosBase, operacoes, valorApor
     const preco = Number(base.preco) || 0
 
     // Só considera ativos com preço para a alocação
-    if (preco <= 0) continue
+    if (preco <= 0) {
+      excluidos.push({ ticker: c.ticker, motivo: 'sem cotação' })
+      continue
+    }
 
     ativos.push({
       ticker: c.ticker,
-      tipo: base.tipo || (c.ticker.endsWith('11') ? 'FII' : 'Acao'),
+      tipo: inferirTipo(c.ticker, base.tipo),
       razao_social: base.razao_social || null,
       quantidade: qtdeReal, // <--- Agora usamos a quantidade REAL
       preco,
@@ -230,6 +291,7 @@ export function calcularSmartAporte({ carteira, ativosBase, operacoes, valorApor
       erro: 'Nenhum ativo com cotação válida na carteira.',
       compras: [],
       vendas: [],
+      excluidos,
       stats: null,
     }
   }
@@ -239,24 +301,26 @@ export function calcularSmartAporte({ carteira, ativosBase, operacoes, valorApor
   const patrimonioProjetado = patrimonioAtual + valorAporte
 
   // 4. Pesos alvo
-  const pesosAlvo = calcularPesosAlvo(ativos)
+  const pesosAlvo = metasClasse
+    ? calcularPesosAlvoPorClasse(ativos, metasClasse)
+    : calcularPesosAlvo(ativos)
 
   // 5. DY médio ponderado da carteira
   const dyMedio = ativos.reduce((s, a) => s + a.dy * (a.valor_atual / patrimonioAtual), 0)
 
-// 6. Calcula défice e score de compra para cada ativo
+  // 6. Calcula défice e score de compra para cada ativo
   for (const a of ativos) {
     a.peso_real = a.valor_atual / patrimonioAtual
     a.peso_alvo = pesosAlvo[a.ticker] || 0
     a.alvo_valor = patrimonioProjetado * a.peso_alvo
     a.defice = a.alvo_valor - a.valor_atual
     a.score_compra = calcularScoreCompra(a, a.defice)
-    
-    // 👇 NOVA LINHA: Calcula a quantidade ideal em cotas baseada no valor alvo
+
+    // Calcula a quantidade ideal em cotas baseada no valor alvo
     a.qtde_ideal_calculada = a.preco > 0 ? Math.floor(a.alvo_valor / a.preco) : 0
   }
 
-  // 7. Distribui o aporte (greedy por score)
+  // 7. Distribui o aporte (greedy por score + segunda passada para sobra)
   const compras = []
   let restante = valorAporte
   const candidatos = ativos
@@ -277,6 +341,7 @@ export function calcularSmartAporte({ carteira, ativosBase, operacoes, valorApor
       ticker: a.ticker,
       tipo: a.tipo,
       cotas,
+      cotas_extra: 0,
       preco: a.preco,
       valor: valorCompra,
       dy: a.dy,
@@ -284,7 +349,47 @@ export function calcularSmartAporte({ carteira, ativosBase, operacoes, valorApor
       defice_antes: a.defice,
       score: a.score_compra,
     })
-    restante -= valorCompra
+    restante = Math.max(0, Math.round((restante - valorCompra) * 100) / 100)
+  }
+
+  // Segunda passada (round-robin) para aproveitar a sobra entre os melhores candidatos
+  if (candidatos.length > 0) {
+    let comprouNaPassada = true
+    while (comprouNaPassada) {
+      comprouNaPassada = false
+      for (const a of candidatos) {
+        if (a.preco > restante) continue
+        const item = compras.find(c => c.ticker === a.ticker)
+        if (item) {
+          item.cotas += 1
+          item.cotas_extra = (item.cotas_extra || 0) + 1
+          item.valor += a.preco
+        } else {
+          compras.push({
+            ticker: a.ticker,
+            tipo: a.tipo,
+            cotas: 1,
+            cotas_extra: 1,
+            preco: a.preco,
+            valor: a.preco,
+            dy: a.dy,
+            pvp: a.pvp,
+            defice_antes: a.defice,
+            score: a.score_compra,
+          })
+        }
+        restante = Math.max(0, Math.round((restante - a.preco) * 100) / 100)
+        comprouNaPassada = true
+      }
+    }
+  }
+
+  // Renda mensal estimada para cada compra
+  let rendaMensalExtra = 0
+  for (const c of compras) {
+    const rpc = Number(rendaPorCota[c.ticker]) || 0
+    c.renda_mensal = rpc > 0 ? c.cotas * rpc : 0
+    rendaMensalExtra += c.renda_mensal
   }
 
   // 8. Avalia critérios de venda
@@ -308,10 +413,35 @@ export function calcularSmartAporte({ carteira, ativosBase, operacoes, valorApor
     }
   }
 
+  // Distribuição por classe (atual, meta e pós-aporte)
+  const comprasPorTipo = {}
+  for (const c of compras) {
+    comprasPorTipo[c.tipo] = (comprasPorTipo[c.tipo] || 0) + c.valor
+  }
+  const valorPorTipo = {}
+  const metaPorTipo = {}
+  for (const a of ativos) {
+    valorPorTipo[a.tipo] = (valorPorTipo[a.tipo] || 0) + a.valor_atual
+    metaPorTipo[a.tipo] = (metaPorTipo[a.tipo] || 0) + a.peso_alvo
+  }
+  const classes = Object.keys(valorPorTipo)
+    .map(tipo => {
+      const valorAtualClasse = valorPorTipo[tipo] || 0
+      const comprasClasse = comprasPorTipo[tipo] || 0
+      return {
+        tipo,
+        peso_real: patrimonioAtual > 0 ? valorAtualClasse / patrimonioAtual : 0,
+        peso_meta: metaPorTipo[tipo] || 0,
+        peso_pos_aporte: patrimonioProjetado > 0 ? (valorAtualClasse + comprasClasse) / patrimonioProjetado : 0,
+      }
+    })
+    .sort((x, y) => y.peso_real - x.peso_real)
+
   return {
     erro: null,
     compras,
     vendas,
+    excluidos,
     stats: {
       patrimonio_atual: patrimonioAtual,
       patrimonio_projetado: patrimonioProjetado,
@@ -320,6 +450,8 @@ export function calcularSmartAporte({ carteira, ativosBase, operacoes, valorApor
       valor_restante: restante,
       total_ativos: ativos.length,
       dy_medio: dyMedio,
+      renda_mensal_extra: rendaMensalExtra,
+      classes,
     },
     ativos: ativos.sort((x, y) => y.score_compra - x.score_compra),
   }
