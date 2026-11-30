@@ -9,6 +9,7 @@ import { calcularSmartAporte } from '../utils/smartAporte'
 import { calcularPosicoes, inferirTipo } from '../utils/calcularPosicoes'
 import { formatBRL } from '../utils/formatters'
 import { useCorretora } from '../contexts/CorretoraContext'
+import { useAuth } from '../contexts/AuthContext'
 import Header from '../components/Header'
 import BarraFiltroCorretora from '../components/BarraFiltroCorretora'
 import SortableTh from '../components/SortableTh'
@@ -19,6 +20,7 @@ const formatNomeClasse = (tipo) => (tipo === 'Acao' ? 'Ação' : tipo)
 
 export default function SmartAporte() {
   const navigate = useNavigate()
+  const { user } = useAuth()
   const {
     corretoras,
     corretoraSelecionada,
@@ -175,21 +177,22 @@ export default function SmartAporte() {
       return saldoArredondado > 0
     })
 
-    // 3. Filtra itens da carteira que têm saldo nesta corretora (ou todos se consolidado)
-    let cart = carteiraBruta
-    if (corretoraSelecionada !== 'todas') {
-      const tickersAtivos = Object.keys(posicoes).filter(t => (Math.round(posicoes[t].qtde * 1000) / 1000) > 0)
-      cart = carteiraBruta.filter(c => tickersAtivos.includes(c.ticker))
-    }
+    // 3. Considera todos os ativos com saldo positivo nas operações (independente da tabela carteira)
+    const tickersAtivos = Object.keys(posicoes).filter(
+      t => Math.round(posicoes[t].qtde * 1000) / 1000 > 0
+    )
+    const cart = tickersAtivos.map(ticker => {
+      const existente = carteiraBruta.find(c => c.ticker === ticker)
+      return existente || { ticker, qtde_ideal: 0 }
+    })
 
     setCarteira(cart)
     setOperacoes(operacoesAtivas)
     setResultado(null)
-  }, [opsVisao, carteiraBruta, corretoraSelecionada])
+  }, [opsVisao, carteiraBruta])
 
   const { ativosConsideradosVisao, excluidosVisao } = useMemo(() => {
     const posicoes = calcularPosicoes(opsVisao)
-    const carteiraSet = new Set(carteira.map(c => c.ticker))
     const baseMap = {}
     for (const a of ativosBase) {
       baseMap[a.ticker] = a
@@ -200,10 +203,6 @@ export default function SmartAporte() {
 
     for (const [ticker, pos] of Object.entries(posicoes)) {
       if (pos.qtde <= 0) continue
-      if (!carteiraSet.has(ticker)) {
-        excluidos.push({ ticker, motivo: 'não cadastrado na carteira' })
-        continue
-      }
       const base = baseMap[ticker] || {}
       const preco = Number(base.preco) || 0
       if (preco <= 0) {
@@ -218,7 +217,7 @@ export default function SmartAporte() {
     }
 
     return { ativosConsideradosVisao: considerados, excluidosVisao: excluidos }
-  }, [opsVisao, carteira, ativosBase])
+  }, [opsVisao, ativosBase])
 
   const pesosAtuaisPorClasse = useMemo(() => {
     const total = ativosConsideradosVisao.reduce((s, a) => s + a.valor_atual, 0)
@@ -351,12 +350,24 @@ const handleCalcular = async () => {
 
       // 2. Grava a sugestão de qtde_ideal no Supabase apenas na visão consolidada
       if (corretoraSelecionada === 'todas') {
-        const promessasDeUpdate = r.ativos.map(ativo =>
-          supabase
-            .from('carteira')
-            .update({ qtde_ideal: ativo.qtde_ideal_calculada })
-            .eq('ticker', ativo.ticker)
-        )
+        const carteiraSet = new Set(carteiraBruta.map(c => c.ticker))
+        const promessasDeUpdate = r.ativos.map(ativo => {
+          if (carteiraSet.has(ativo.ticker)) {
+            return supabase
+              .from('carteira')
+              .update({ qtde_ideal: ativo.qtde_ideal_calculada })
+              .eq('ticker', ativo.ticker)
+          }
+          if (user?.id) {
+            return supabase
+              .from('carteira')
+              .upsert(
+                { user_id: user.id, ticker: ativo.ticker, qtde_ideal: ativo.qtde_ideal_calculada, peso_ideal: 0 },
+                { onConflict: 'user_id,ticker' }
+              )
+          }
+          return Promise.resolve()
+        })
 
         // Aguarda todos os updates terminarem
         await Promise.all(promessasDeUpdate)
