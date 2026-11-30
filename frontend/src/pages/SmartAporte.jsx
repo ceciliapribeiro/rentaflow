@@ -116,9 +116,8 @@ export default function SmartAporte() {
     setLoading(true)
     setErro(null)
     try {
-      const [carteiraRes, ativosRes, operacoesRes, dividendosRes] = await Promise.all([
+      const [carteiraRes, operacoesRes, dividendosRes] = await Promise.all([
         supabase.from('carteira').select('ticker, qtde_ideal'),
-        supabase.from('ativos').select('ticker, tipo, razao_social, preco, dy, pvp'),
         supabase
           .from('operacoes')
           .select('ticker, quantidade, preco_unitario, operacao, corretora_id, data')
@@ -127,13 +126,30 @@ export default function SmartAporte() {
       ])
 
       if (carteiraRes.error) throw carteiraRes.error
-      if (ativosRes.error) throw ativosRes.error
       if (operacoesRes.error) throw operacoesRes.error
       if (dividendosRes.error) throw dividendosRes.error
 
-      setCarteiraBruta(carteiraRes.data || [])
-      setAtivosBase(ativosRes.data || [])
-      setTodasOperacoesBrutas(operacoesRes.data || [])
+      const cartRows = carteiraRes.data || []
+      const opsRows = operacoesRes.data || []
+
+      const tickersSet = new Set()
+      cartRows.forEach(c => { if (c.ticker) tickersSet.add(c.ticker) })
+      opsRows.forEach(op => { if (op.ticker) tickersSet.add(op.ticker) })
+      const todosTickers = Array.from(tickersSet)
+
+      let ativosRows = []
+      if (todosTickers.length > 0) {
+        const ativosRes = await supabase
+          .from('ativos')
+          .select('ticker, tipo, razao_social, preco, dy, pvp')
+          .in('ticker', todosTickers)
+        if (ativosRes.error) throw ativosRes.error
+        ativosRows = ativosRes.data || []
+      }
+
+      setCarteiraBruta(cartRows)
+      setAtivosBase(ativosRows)
+      setTodasOperacoesBrutas(opsRows)
       setDividendos(dividendosRes.data || [])
     } catch (err) {
       setErro('Erro ao carregar dados: ' + err.message)
