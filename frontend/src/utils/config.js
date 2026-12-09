@@ -6,7 +6,7 @@ export const PROVEDORES_IA = [
   {
     id: 'gemini',
     nome: 'Google Gemini',
-    modeloPadrao: 'gemini-2.5-flash',
+    modeloPadrao: 'gemini-3.5-flash-lite',
     placeholderKey: 'AIza...',
   },
   {
@@ -51,6 +51,13 @@ export function setDiasBuscaDividendos(dias) {
   return n
 }
 
+const MODELOS_GEMINI_LEGADOS = new Set([
+  'gemini-2.5-flash',
+  'gemini-2.0-flash',
+  'gemini-1.5-flash',
+  'gemini-1.5-pro',
+])
+
 export function getConfigIA() {
   try {
     const raw = localStorage.getItem(KEY_CONFIG_IA)
@@ -59,18 +66,22 @@ export function getConfigIA() {
       ? parsed.provedor
       : 'gemini'
     const info = PROVEDORES_IA.find(p => p.id === provedorId)
+    let modelo = typeof parsed?.modelo === 'string' && parsed.modelo.trim()
+      ? parsed.modelo.trim()
+      : info.modeloPadrao
+    if (provedorId === 'gemini' && MODELOS_GEMINI_LEGADOS.has(modelo)) {
+      modelo = info.modeloPadrao
+    }
     return {
       provedor: provedorId,
       apiKey: typeof parsed?.apiKey === 'string' ? parsed.apiKey.trim() : '',
-      modelo: typeof parsed?.modelo === 'string' && parsed.modelo.trim()
-        ? parsed.modelo.trim()
-        : info.modeloPadrao,
+      modelo,
     }
   } catch {
     return {
       provedor: 'gemini',
       apiKey: '',
-      modelo: 'gemini-2.5-flash',
+      modelo: 'gemini-3.5-flash-lite',
     }
   }
 }
