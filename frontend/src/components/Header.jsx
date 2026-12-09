@@ -127,8 +127,8 @@ export default function Header({ titulo, subtitulo, mostrarImportar = true, acoe
                     <div className="flex items-center gap-3">
                       <Calendar size={15} className="text-purple-700 flex-shrink-0" />
                       <div>
-                        <div className="font-medium">Busca de dividendos</div>
-                        <div className="text-xs text-gray-500">Configurar dias de busca</div>
+                        <div className="font-medium">Preferências e IA</div>
+                        <div className="text-xs text-gray-500">Dias de dividendos e API Key</div>
                       </div>
                     </div>
                     <span className="text-xs font-semibold bg-gray-100 text-gray-700 px-2 py-0.5 rounded-full">

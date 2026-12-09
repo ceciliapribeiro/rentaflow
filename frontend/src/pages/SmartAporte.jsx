@@ -3,11 +3,13 @@ import { useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import {
   ArrowLeft, TrendingUp, AlertTriangle, ShoppingCart,
-  TrendingDown, Calculator, BarChart3, Building2,
+  TrendingDown, Calculator, BarChart3, Building2, Sparkles, Settings, RefreshCw,
 } from 'lucide-react'
 import { calcularSmartAporte } from '../utils/smartAporte'
 import { calcularPosicoes, inferirTipo } from '../utils/calcularPosicoes'
 import { formatBRL } from '../utils/formatters'
+import { getConfigIA, PROVEDORES_IA } from '../utils/config'
+import { analisarCarteiraComIA } from '../utils/analisarCarteiraIA'
 import { useCorretora } from '../contexts/CorretoraContext'
 import { useAuth } from '../contexts/AuthContext'
 import Header from '../components/Header'
@@ -36,6 +38,12 @@ export default function SmartAporte() {
   const [resultado, setResultado] = useState(null)
   const [erro, setErro] = useState(null)
   const [tab, setTab] = useState('compras')
+  const [analiseIA, setAnaliseIA] = useState(null)
+  const [analisandoIA, setAnalisandoIA] = useState(false)
+  const [erroIA, setErroIA] = useState(null)
+
+  const configIA = getConfigIA()
+  const infoProvedorIA = PROVEDORES_IA.find(p => p.id === configIA.provedor) || PROVEDORES_IA[0]
 
   const [sortCompras, setSortCompras] = useState({ key: 'valor', direction: 'desc' })
   const [sortAnalise, setSortAnalise] = useState({ key: 'score_compra', direction: 'desc' })
@@ -189,6 +197,8 @@ export default function SmartAporte() {
     setCarteira(cart)
     setOperacoes(operacoesAtivas)
     setResultado(null)
+    setAnaliseIA(null)
+    setErroIA(null)
   }, [opsVisao, carteiraBruta])
 
   const { ativosConsideradosVisao, excluidosVisao } = useMemo(() => {
@@ -375,11 +385,35 @@ const handleCalcular = async () => {
 
       // 3. Atualiza a tela com o resultado
       setResultado(r)
+      setAnaliseIA(null)
+      setErroIA(null)
       
     } catch (err) {
       setErro('Erro ao gravar as quantidades ideais no banco: ' + err.message)
     } finally {
       setCalculando(false)
+    }
+  }
+
+  const handleAnalisarIA = async () => {
+    if (!resultado) return
+    const cfg = getConfigIA()
+    setAnalisandoIA(true)
+    setErroIA(null)
+    try {
+      const corretoraNome = corretoraSelecionada === 'todas'
+        ? 'Todas as Corretoras (Consolidado)'
+        : (corretoraAtiva?.nome || 'Corretora Selecionada')
+      const res = await analisarCarteiraComIA({
+        resultado,
+        corretoraNome,
+        configIA: cfg,
+      })
+      setAnaliseIA(res)
+    } catch (err) {
+      setErroIA(err.message || 'Erro ao gerar análise com IA.')
+    } finally {
+      setAnalisandoIA(false)
     }
   }
 
@@ -582,10 +616,10 @@ const handleCalcular = async () => {
             )}
 
             <div className="bg-white rounded-xl shadow-sm border mb-6">
-              <div className="border-b flex">
+              <div className="border-b flex overflow-x-auto">
                 <button
                   onClick={() => setTab('compras')}
-                  className={`px-6 py-3 text-sm font-medium border-b-2 ${
+                  className={`px-6 py-3 text-sm font-medium border-b-2 whitespace-nowrap ${
                     tab === 'compras'
                       ? 'text-green-700 border-green-600'
                       : 'text-gray-500 border-transparent hover:text-gray-700'
@@ -596,7 +630,7 @@ const handleCalcular = async () => {
                 </button>
                 <button
                   onClick={() => setTab('vendas')}
-                  className={`px-6 py-3 text-sm font-medium border-b-2 ${
+                  className={`px-6 py-3 text-sm font-medium border-b-2 whitespace-nowrap ${
                     tab === 'vendas'
                       ? 'text-red-700 border-red-600'
                       : 'text-gray-500 border-transparent hover:text-gray-700'
@@ -607,7 +641,7 @@ const handleCalcular = async () => {
                 </button>
                 <button
                   onClick={() => setTab('analise')}
-                  className={`px-6 py-3 text-sm font-medium border-b-2 ${
+                  className={`px-6 py-3 text-sm font-medium border-b-2 whitespace-nowrap ${
                     tab === 'analise'
                       ? 'text-blue-700 border-blue-600'
                       : 'text-gray-500 border-transparent hover:text-gray-700'
@@ -615,6 +649,17 @@ const handleCalcular = async () => {
                 >
                   <BarChart3 size={16} className="inline mr-2" />
                   Análise da carteira
+                </button>
+                <button
+                  onClick={() => setTab('ia')}
+                  className={`px-6 py-3 text-sm font-medium border-b-2 whitespace-nowrap ${
+                    tab === 'ia'
+                      ? 'text-purple-700 border-purple-600'
+                      : 'text-gray-500 border-transparent hover:text-gray-700'
+                  }`}
+                >
+                  <Sparkles size={16} className="inline mr-2" />
+                  Análise com IA
                 </button>
               </div>
 
@@ -773,6 +818,82 @@ const handleCalcular = async () => {
                       ))}
                     </tbody>
                   </table>
+                </div>
+              )}
+
+              {tab === 'ia' && (
+                <div className="p-6">
+                  {!configIA.apiKey ? (
+                    <div className="text-center py-8">
+                      <Sparkles size={36} className="mx-auto text-purple-300 mb-3" />
+                      <p className="text-gray-800 font-semibold mb-1">
+                        Chave de IA não configurada
+                      </p>
+                      <p className="text-sm text-gray-500 mb-4">
+                        Cadastre sua chave de API do Google Gemini (ou outro provedor) em Configurações para analisar sua carteira com IA.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => navigate('/configuracoes')}
+                        className="inline-flex items-center gap-2 bg-purple-700 hover:bg-purple-600 text-white px-4 py-2 rounded-lg text-sm font-medium shadow-sm transition-colors"
+                      >
+                        <Settings size={15} />
+                        Configurar chave de IA
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      <div className="flex items-center justify-between flex-wrap gap-3">
+                        <div>
+                          <p className="text-sm font-semibold text-gray-800">
+                            Parecer inteligente sobre a carteira e o aporte
+                          </p>
+                          <p className="text-xs text-gray-500">
+                            Provedor: <strong>{infoProvedorIA.nome}</strong> ({configIA.modelo})
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleAnalisarIA}
+                          disabled={analisandoIA}
+                          className="inline-flex items-center gap-2 bg-purple-700 hover:bg-purple-600 disabled:opacity-50 text-white px-4 py-2 rounded-lg text-sm font-medium shadow-sm transition-colors"
+                        >
+                          {analisandoIA ? (
+                            <>
+                              <RefreshCw size={15} className="animate-spin" />
+                              Analisando carteira...
+                            </>
+                          ) : (
+                            <>
+                              <Sparkles size={15} />
+                              {analiseIA ? 'Gerar nova análise' : 'Analisar carteira com IA'}
+                            </>
+                          )}
+                        </button>
+                      </div>
+
+                      {erroIA && (
+                        <div className="bg-red-50 border border-red-200 rounded-lg p-3 text-sm text-red-700 flex items-start gap-2">
+                          <AlertTriangle size={16} className="flex-shrink-0 mt-0.5" />
+                          <span>{erroIA}</span>
+                        </div>
+                      )}
+
+                      {analiseIA && (
+                        <div className="bg-purple-50/50 border border-purple-100 rounded-xl p-5">
+                          <div className="flex items-center justify-between text-xs text-purple-700 mb-3 pb-2 border-b border-purple-100">
+                            <span className="font-semibold flex items-center gap-1.5">
+                              <Sparkles size={13} /> Análise gerada por {analiseIA.provedor}
+                            </span>
+                            <span className="text-purple-500">{analiseIA.modelo}</span>
+                          </div>
+                          <div className="text-sm text-gray-800 whitespace-pre-wrap leading-relaxed">
+                            {analiseIA.texto}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

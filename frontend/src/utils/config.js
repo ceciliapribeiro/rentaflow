@@ -1,5 +1,33 @@
 const KEY_DIAS_DIVIDENDOS = 'rentaflow.config.diasBuscaDividendos'
+const KEY_CONFIG_IA = 'rentaflow.config.ia'
 export const DEFAULT_DIAS_DIVIDENDOS = 365
+
+export const PROVEDORES_IA = [
+  {
+    id: 'gemini',
+    nome: 'Google Gemini',
+    modeloPadrao: 'gemini-2.5-flash',
+    placeholderKey: 'AIza...',
+  },
+  {
+    id: 'openai',
+    nome: 'OpenAI (ChatGPT)',
+    modeloPadrao: 'gpt-4o-mini',
+    placeholderKey: 'sk-...',
+  },
+  {
+    id: 'groq',
+    nome: 'Groq',
+    modeloPadrao: 'llama-3.3-70b-versatile',
+    placeholderKey: 'gsk_...',
+  },
+  {
+    id: 'openrouter',
+    nome: 'OpenRouter',
+    modeloPadrao: 'google/gemini-2.5-flash',
+    placeholderKey: 'sk-or-...',
+  },
+]
 
 export function getDiasBuscaDividendos() {
   try {
@@ -21,4 +49,52 @@ export function setDiasBuscaDividendos(dias) {
     // ignore storage errors
   }
   return n
+}
+
+export function getConfigIA() {
+  try {
+    const raw = localStorage.getItem(KEY_CONFIG_IA)
+    const parsed = raw ? JSON.parse(raw) : {}
+    const provedorId = PROVEDORES_IA.some(p => p.id === parsed?.provedor)
+      ? parsed.provedor
+      : 'gemini'
+    const info = PROVEDORES_IA.find(p => p.id === provedorId)
+    return {
+      provedor: provedorId,
+      apiKey: typeof parsed?.apiKey === 'string' ? parsed.apiKey.trim() : '',
+      modelo: typeof parsed?.modelo === 'string' && parsed.modelo.trim()
+        ? parsed.modelo.trim()
+        : info.modeloPadrao,
+    }
+  } catch {
+    return {
+      provedor: 'gemini',
+      apiKey: '',
+      modelo: 'gemini-2.5-flash',
+    }
+  }
+}
+
+export function setConfigIA({ provedor, apiKey, modelo }) {
+  const provedorId = PROVEDORES_IA.some(p => p.id === provedor) ? provedor : 'gemini'
+  const info = PROVEDORES_IA.find(p => p.id === provedorId)
+  const dados = {
+    provedor: provedorId,
+    apiKey: String(apiKey || '').trim(),
+    modelo: String(modelo || '').trim() || info.modeloPadrao,
+  }
+  try {
+    localStorage.setItem(KEY_CONFIG_IA, JSON.stringify(dados))
+  } catch {
+    // ignore storage errors
+  }
+  return dados
+}
+
+export function clearConfigIA() {
+  try {
+    localStorage.removeItem(KEY_CONFIG_IA)
+  } catch {
+    // ignore storage errors
+  }
 }

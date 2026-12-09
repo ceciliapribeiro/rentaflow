@@ -3,11 +3,16 @@ import { useNavigate } from 'react-router-dom'
 import Header from '../components/Header'
 import {
   Calendar, Upload, Database, Save, CheckCircle2, ArrowRight,
+  Sparkles, Eye, EyeOff, Trash2,
 } from 'lucide-react'
 import {
   getDiasBuscaDividendos,
   setDiasBuscaDividendos,
   DEFAULT_DIAS_DIVIDENDOS,
+  PROVEDORES_IA,
+  getConfigIA,
+  setConfigIA,
+  clearConfigIA,
 } from '../utils/config'
 import { useToast } from '../contexts/ToastContext'
 
@@ -24,6 +29,43 @@ export default function Configuracoes() {
   const { toast } = useToast()
   const [diasBusca, setDiasBusca] = useState(() => String(getDiasBuscaDividendos()))
   const [salvo, setSalvo] = useState(false)
+
+  const initialIA = getConfigIA()
+  const [provedorIA, setProvedorIA] = useState(initialIA.provedor)
+  const [apiKeyIA, setApiKeyIA] = useState(initialIA.apiKey)
+  const [modeloIA, setModeloIA] = useState(initialIA.modelo)
+  const [mostrarChave, setMostrarChave] = useState(false)
+  const [salvoIA, setSalvoIA] = useState(false)
+
+  const infoProvedorAtual = PROVEDORES_IA.find(p => p.id === provedorIA) || PROVEDORES_IA[0]
+
+  const handleTrocarProvedor = (novoProvedor) => {
+    setProvedorIA(novoProvedor)
+    const info = PROVEDORES_IA.find(p => p.id === novoProvedor)
+    if (info) {
+      setModeloIA(info.modeloPadrao)
+    }
+  }
+
+  const handleSalvarIA = (e) => {
+    e.preventDefault()
+    if (!apiKeyIA.trim()) {
+      toast.warning('Informe uma chave de API válida antes de salvar.')
+      return
+    }
+    const salvoObj = setConfigIA({ provedor: provedorIA, apiKey: apiKeyIA, modelo: modeloIA })
+    setApiKeyIA(salvoObj.apiKey)
+    setModeloIA(salvoObj.modelo)
+    setSalvoIA(true)
+    toast.success(`Chave de API (${infoProvedorAtual.nome}) salva!`)
+    setTimeout(() => setSalvoIA(false), 3000)
+  }
+
+  const handleLimparIA = () => {
+    clearConfigIA()
+    setApiKeyIA('')
+    toast.info('Chave de API removida.')
+  }
 
   const handleSalvar = (e) => {
     e.preventDefault()
@@ -107,6 +149,107 @@ export default function Configuracoes() {
               {salvo && (
                 <span className="flex items-center gap-1.5 text-sm text-green-700 font-medium">
                   <CheckCircle2 size={16} /> Salvo!
+                </span>
+              )}
+            </div>
+          </form>
+        </section>
+
+        {/* Inteligência Artificial (API Key) */}
+        <section className="bg-white rounded-xl shadow-sm border p-6">
+          <div className="flex items-start gap-3 mb-4">
+            <div className="p-2 bg-purple-50 text-purple-700 rounded-lg">
+              <Sparkles size={20} />
+            </div>
+            <div>
+              <h3 className="text-lg font-semibold text-gray-800">
+                Inteligência Artificial (Smart Aporte)
+              </h3>
+              <p className="text-sm text-gray-500">
+                Cadastre sua chave de API do Google Gemini ou de outro provedor compatível para gerar análises inteligentes da sua carteira no Smart Aporte.
+              </p>
+            </div>
+          </div>
+
+          <form onSubmit={handleSalvarIA} className="space-y-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                  Provedor de IA
+                </label>
+                <select
+                  value={provedorIA}
+                  onChange={(e) => handleTrocarProvedor(e.target.value)}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm bg-white focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
+                >
+                  {PROVEDORES_IA.map(p => (
+                    <option key={p.id} value={p.id}>{p.nome}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                  Modelo
+                </label>
+                <input
+                  type="text"
+                  value={modeloIA}
+                  onChange={(e) => setModeloIA(e.target.value)}
+                  placeholder={infoProvedorAtual.modeloPadrao}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1.5">
+                Chave de API ({infoProvedorAtual.nome})
+              </label>
+              <div className="relative">
+                <input
+                  type={mostrarChave ? 'text' : 'password'}
+                  value={apiKeyIA}
+                  onChange={(e) => setApiKeyIA(e.target.value)}
+                  placeholder={infoProvedorAtual.placeholderKey}
+                  autoComplete="off"
+                  className="w-full pl-3 pr-10 py-2 border border-gray-300 rounded-lg text-sm font-mono focus:ring-2 focus:ring-purple-500 focus:border-purple-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setMostrarChave(prev => !prev)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                  title={mostrarChave ? 'Ocultar chave' : 'Mostrar chave'}
+                >
+                  {mostrarChave ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
+              <p className="text-xs text-gray-400 mt-1.5">
+                A chave é armazenada somente neste navegador (localStorage) e enviada diretamente para a API do provedor escolhido.
+              </p>
+            </div>
+
+            <div className="pt-1 flex items-center gap-3 flex-wrap">
+              <button
+                type="submit"
+                className="flex items-center gap-2 bg-purple-700 hover:bg-purple-600 text-white px-4 py-2 rounded-lg text-sm font-medium shadow-sm transition-colors"
+              >
+                <Save size={15} />
+                Salvar chave de IA
+              </button>
+              {apiKeyIA && (
+                <button
+                  type="button"
+                  onClick={handleLimparIA}
+                  className="flex items-center gap-1.5 border border-gray-300 hover:bg-gray-50 text-gray-700 px-3 py-2 rounded-lg text-sm transition-colors"
+                >
+                  <Trash2 size={14} />
+                  Remover chave
+                </button>
+              )}
+              {salvoIA && (
+                <span className="flex items-center gap-1.5 text-sm text-purple-700 font-medium">
+                  <CheckCircle2 size={16} /> Chave salva!
                 </span>
               )}
             </div>
