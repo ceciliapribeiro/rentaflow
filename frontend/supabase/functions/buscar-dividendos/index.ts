@@ -744,11 +744,15 @@ serve(async (req) => {
       maps.porChaveCorr.set(`${dataISO}_${baseTipo}_${corr}`, d)
     }
 
-    // 4) Janela de busca: últimos 365 dias
+    // 4) Janela de busca configurável (padrão: últimos 365 dias, 1 a 3650)
+    const janelaRaw = Number(body?.janela_dias)
+    const janelaDias = Number.isFinite(janelaRaw) && janelaRaw >= 1
+      ? Math.min(3650, Math.round(janelaRaw))
+      : JANELA_DIAS
     const hojeLimite = new Date()
     hojeLimite.setHours(23, 59, 59, 999)
     const inicioBusca = new Date(hojeLimite)
-    inicioBusca.setDate(inicioBusca.getDate() - JANELA_DIAS)
+    inicioBusca.setDate(inicioBusca.getDate() - janelaDias)
 
     // 4.5) Identifica as corretoras do usuário e corretora padrão
     let defaultCorretoraId: number | null = null
@@ -821,7 +825,7 @@ serve(async (req) => {
       ignorados_sem_custodia: totalIgnorados,
       duplicados: totalDuplicados,
       erros: tickersComErro,
-      janela_dias: JANELA_DIAS,
+      janela_dias: janelaDias,
       data_inicio: inicioBusca.toISOString().slice(0, 10),
       data_fim: hojeLimite.toISOString().slice(0, 10),
       fontes,

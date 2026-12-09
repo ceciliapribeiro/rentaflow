@@ -1,10 +1,12 @@
+import { useState, useEffect, useRef } from 'react'
 import { useAuth } from '../contexts/AuthContext'
 import { useNavigate, useLocation } from 'react-router-dom'
 import {
   Home, TrendingUp, Wallet, DollarSign, BarChart3, Building2,
-  LogOut, Upload, Calculator,
+  LogOut, Upload, Calculator, Settings, Database, Calendar, ChevronDown,
 } from 'lucide-react'
 import FiltroCorretora from './FiltroCorretora'
+import { getDiasBuscaDividendos } from '../utils/config'
 
 const NAV_ITEMS = [
   { path: '/dashboard',    label: 'Dashboard',    icon: Home },
@@ -20,6 +22,19 @@ export default function Header({ titulo, subtitulo, mostrarImportar = true, acoe
   const { user, signOut } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
+  const [menuConfigAberto, setMenuConfigAberto] = useState(false)
+  const menuConfigRef = useRef(null)
+  const diasBusca = getDiasBuscaDividendos()
+
+  useEffect(() => {
+    const handleClickFora = (e) => {
+      if (menuConfigRef.current && !menuConfigRef.current.contains(e.target)) {
+        setMenuConfigAberto(false)
+      }
+    }
+    document.addEventListener('mousedown', handleClickFora)
+    return () => document.removeEventListener('mousedown', handleClickFora)
+  }, [])
 
   const handleLogout = async () => {
     await signOut()
@@ -48,12 +63,81 @@ export default function Header({ titulo, subtitulo, mostrarImportar = true, acoe
         <div className="flex items-center gap-3">
           <FiltroCorretora modo="header" />
           {mostrarImportar && (
-            <button
-              onClick={() => navigate('/importar')}
-              className="hidden sm:flex items-center gap-2 bg-green-700 hover:bg-green-600 px-3 py-1.5 rounded-lg text-sm"
-            >
-              <Upload size={14} /> Importar
-            </button>
+            <div className="relative" ref={menuConfigRef}>
+              <button
+                type="button"
+                onClick={() => setMenuConfigAberto((prev) => !prev)}
+                className="flex items-center gap-1.5 bg-green-700 hover:bg-green-600 px-3 py-1.5 rounded-lg text-sm transition-colors"
+                aria-expanded={menuConfigAberto}
+                aria-haspopup="menu"
+              >
+                <Settings size={14} />
+                <span className="hidden sm:inline">Configurações</span>
+                <ChevronDown size={14} className={`transition-transform ${menuConfigAberto ? 'rotate-180' : ''}`} />
+              </button>
+
+              {menuConfigAberto && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-64 bg-white text-gray-800 rounded-xl shadow-lg border border-gray-200 py-1.5 z-50"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuConfigAberto(false)
+                      navigate('/importar')
+                    }}
+                    className="w-full px-4 py-2.5 text-left text-sm hover:bg-gray-50 flex items-center gap-3"
+                  >
+                    <Upload size={15} className="text-green-700 flex-shrink-0" />
+                    <div>
+                      <div className="font-medium">Importar</div>
+                      <div className="text-xs text-gray-500">Operações, aportes e proventos</div>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuConfigAberto(false)
+                      navigate('/importar-dados-b3')
+                    }}
+                    className="w-full px-4 py-2.5 text-left text-sm hover:bg-gray-50 flex items-center gap-3"
+                  >
+                    <Database size={15} className="text-blue-700 flex-shrink-0" />
+                    <div>
+                      <div className="font-medium">Catálogo B3</div>
+                      <div className="text-xs text-gray-500">Importar tickers e empresas</div>
+                    </div>
+                  </button>
+
+                  <div className="my-1 border-t border-gray-100" />
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuConfigAberto(false)
+                      navigate('/configuracoes')
+                    }}
+                    className="w-full px-4 py-2.5 text-left text-sm hover:bg-gray-50 flex items-center justify-between gap-2"
+                  >
+                    <div className="flex items-center gap-3">
+                      <Calendar size={15} className="text-purple-700 flex-shrink-0" />
+                      <div>
+                        <div className="font-medium">Busca de dividendos</div>
+                        <div className="text-xs text-gray-500">Configurar dias de busca</div>
+                      </div>
+                    </div>
+                    <span className="text-xs font-semibold bg-gray-100 text-gray-700 px-2 py-0.5 rounded-full">
+                      {diasBusca}d
+                    </span>
+                  </button>
+                </div>
+              )}
+            </div>
           )}
           <span className="text-green-200 text-xs hidden md:block">{user?.email}</span>
           <button

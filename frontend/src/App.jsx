@@ -13,6 +13,7 @@ import Dividendos from './pages/Dividendos'
 import Corretoras from './pages/Corretoras'
 import Aportes from './pages/Aportes'
 import Patrimonio from './pages/Patrimonio'
+import Configuracoes from './pages/Configuracoes'
 
 function ProtectedRoute({ children }) {
   const { user, loading } = useAuth()
@@ -46,6 +47,7 @@ export default function App() {
                 <Route path="/dashboard" element={<ProtectedRoute><Dashboard /></ProtectedRoute>} />
                 <Route path="/importar" element={<ProtectedRoute><Importar /></ProtectedRoute>} />
                 <Route path="/importar-dados-b3" element={<ProtectedRoute><ImportarDadosB3 /></ProtectedRoute>} />
+                <Route path="/configuracoes" element={<ProtectedRoute><Configuracoes /></ProtectedRoute>} />
                 <Route path="/smart-aporte" element={<ProtectedRoute><SmartAporte /></ProtectedRoute>} />
                 <Route path="/" element={<Navigate to="/dashboard" replace />} />
                 <Route path="*" element={<Navigate to="/dashboard" replace />} />

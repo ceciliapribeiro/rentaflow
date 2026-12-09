@@ -14,6 +14,7 @@ import { useToast, useConfirm } from '../contexts/ToastContext'
 import BarraFiltroCorretora from '../components/BarraFiltroCorretora'
 import SortableTh from '../components/SortableTh'
 import { avaliarDividendosCorretora } from '../utils/avaliarDividendosCorretora'
+import { getDiasBuscaDividendos } from '../utils/config'
 
 export default function Dividendos() {
   const { user } = useAuth()
@@ -111,10 +112,13 @@ export default function Dividendos() {
     }
   }
 
+  const diasBuscaDividendos = getDiasBuscaDividendos()
+
   const atualizarDividendos = async () => {
+    const diasBusca = getDiasBuscaDividendos()
     const ok = await confirm({
       title: 'Buscar proventos?',
-      message: 'Buscar novos proventos dos últimos 365 dias?\nIsso pode levar 2–5 minutos.',
+      message: `Buscar novos proventos dos últimos ${diasBusca} dias?\nIsso pode levar 2–5 minutos.`,
       confirmLabel: 'Buscar',
     })
     if (!ok) return
@@ -130,7 +134,7 @@ export default function Dividendos() {
 
       try {
         const { data, error } = await supabase.functions.invoke('buscar-dividendos', {
-          body: { user_id: user.id },
+          body: { user_id: user.id, janela_dias: diasBusca },
         })
         if (!error && data) {
           resultado = data
@@ -149,7 +153,7 @@ export default function Dividendos() {
             'apikey': SUPABASE_ANON_KEY,
             'Authorization': `Bearer ${SUPABASE_ANON_KEY}`,
           },
-          body: JSON.stringify({ user_id: user.id }),
+          body: JSON.stringify({ user_id: user.id, janela_dias: diasBusca }),
         })
         if (!response.ok) {
           const errBody = await response.json().catch(() => ({}))
@@ -347,7 +351,7 @@ export default function Dividendos() {
               onClick={atualizarDividendos}
               disabled={atualizando}
               className="flex items-center gap-2 bg-green-700 hover:bg-green-600 disabled:opacity-50 text-white px-3 py-1.5 rounded-lg text-xs font-medium shadow-sm transition-all ml-auto sm:ml-2"
-              title="Buscar proventos dos últimos 365 dias via API"
+              title={`Buscar proventos dos últimos ${diasBuscaDividendos} dias via API`}
             >
               <RefreshCw size={13} className={atualizando ? 'animate-spin' : ''} />
               {atualizando ? 'Buscando...' : 'Atualizar proventos'}

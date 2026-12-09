@@ -1111,12 +1111,6 @@ export default function Dashboard() {
               >
                 <Zap size={14} /> Smart Aporte
               </button>
-              <button
-                onClick={() => navigate('/importar-dados-b3')}
-                className="flex items-center gap-2 bg-gray-100 hover:bg-gray-200 text-gray-700 px-3 py-1.5 rounded-lg text-sm"
-              >
-                <Database size={14} /> Catálogo B3
-              </button>
             </div>
           </div>
 
