@@ -64,27 +64,57 @@ export async function analisarCarteiraComIA({ resultado, corretoraNome, configIA
   const modelo = configIA.modelo || infoProv.modeloPadrao
 
   if (configIA.provedor === 'gemini') {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelo)}:generateContent?key=${encodeURIComponent(configIA.apiKey)}`
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.4 },
-      }),
-    })
+    const modelosTentar = Array.from(new Set([
+      modelo,
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash',
+    ]))
 
-    const data = await resp.json().catch(() => ({}))
-    if (!resp.ok) {
-      const msg = data?.error?.message || `Erro HTTP ${resp.status} na API do Gemini`
-      throw new Error(msg)
+    let ultimoErro = ''
+    for (let i = 0; i < modelosTentar.length; i++) {
+      const m = modelosTentar[i]
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(m)}:generateContent?key=${encodeURIComponent(configIA.apiKey)}`
+
+      for (let tentativa = 0; tentativa < 2; tentativa++) {
+        const resp = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{ parts: [{ text: prompt }] }],
+            generationConfig: { temperature: 0.4 },
+          }),
+        })
+
+        const data = await resp.json().catch(() => ({}))
+        if (resp.ok) {
+          const texto = data?.candidates?.[0]?.content?.parts?.map(p => p.text).filter(Boolean).join('\n')
+          if (!texto) {
+            throw new Error('A API do Gemini retornou uma resposta vazia.')
+          }
+          return { texto, provedor: infoProv.nome, modelo: m }
+        }
+
+        const msg = data?.error?.message || `Erro HTTP ${resp.status} na API do Gemini`
+        ultimoErro = msg
+
+        // Em caso de alta demanda (503) ou rate limit (429), aguarda e tenta novamente / outro modelo
+        if (resp.status === 503 || resp.status === 429) {
+          if (tentativa === 0) {
+            await new Promise(r => setTimeout(r, 1500))
+            continue
+          }
+          break // passa para o próximo modelo de fallback
+        }
+
+        // Erros definitivos (chave inválida, permissão, modelo inexistente) param na hora
+        if (resp.status === 400 || resp.status === 401 || resp.status === 403) {
+          throw new Error(msg)
+        }
+        break
+      }
     }
 
-    const texto = data?.candidates?.[0]?.content?.parts?.map(p => p.text).filter(Boolean).join('\n')
-    if (!texto) {
-      throw new Error('A API do Gemini retornou uma resposta vazia.')
-    }
-    return { texto, provedor: infoProv.nome, modelo }
+    throw new Error(`O serviço do Gemini está com alta demanda no momento. Tente novamente em alguns segundos. (${ultimoErro})`)
   }
 
   const endpoint = ENDPOINTS_OPENAI_COMPAT[configIA.provedor]
