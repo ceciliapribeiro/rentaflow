@@ -57,13 +57,26 @@ export default function Dividendos() {
         }
       }
 
-      // Busca dividendos e operações do usuário em paralelo
+      // Busca todos os dividendos (paginado para evitar limite de 1000 linhas) e operações do usuário
+      const buscarTodosDividendos = async () => {
+        const todos = []
+        for (let from = 0; ; from += 1000) {
+          const { data, error } = await supabase
+            .from('dividendos')
+            .select('*, corretoras(id, nome, cor)')
+            .eq('user_id', user.id)
+            .order('data_pagamento', { ascending: false })
+            .range(from, from + 999)
+          if (error) return { data: null, error }
+          if (!data || data.length === 0) break
+          todos.push(...data)
+          if (data.length < 1000) break
+        }
+        return { data: todos, error: null }
+      }
+
       const [divsRes, opsRes] = await Promise.all([
-        supabase
-          .from('dividendos')
-          .select('*, corretoras(id, nome, cor)')
-          .eq('user_id', user.id)
-          .order('data_pagamento', { ascending: false }),
+        buscarTodosDividendos(),
         supabase
           .from('operacoes')
           .select('ticker, data, quantidade, operacao, corretora_id')
@@ -149,9 +162,18 @@ export default function Dividendos() {
         throw new Error('Não foi possível obter resposta do serviço de proventos')
       }
 
+      const comErro = (resultado.detalhes || []).filter(d => d.erro).map(d => `${d.ticker}: ${d.erro}`)
+      const partesMsg = [
+        `${resultado.novos_dividendos} novo(s)`,
+        resultado.atualizados_precisao > 0 ? `${resultado.atualizados_precisao} ajustado(s)` : null,
+        `${resultado.duplicados} já existentes`,
+        `${resultado.tickers_processados} ativos consultados`,
+        resultado.erros > 0 ? `${resultado.erros} com erro (${comErro.slice(0, 3).join('; ')})` : null,
+      ].filter(Boolean)
+
       setStatusAtualizacao({
-        etapa: 'sucesso',
-        mensagem: `${resultado.novos_dividendos} novo(s) | ${resultado.duplicados} já existentes | ${resultado.tickers_processados} ativos consultados`,
+        etapa: resultado.erros > 0 && resultado.novos_dividendos === 0 ? 'erro' : 'sucesso',
+        mensagem: partesMsg.join(' | '),
         detalhes: resultado,
       })
       await carregarDividendos()

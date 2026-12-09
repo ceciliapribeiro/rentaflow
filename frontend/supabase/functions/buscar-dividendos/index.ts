@@ -186,19 +186,19 @@ async function buscarInvestidor10(
   const url = `https://investidor10.com.br/${endpoint}/${ticker.toLowerCase()}/`
 
   let html = ''
-  for (let tentativa = 0; tentativa < 3; tentativa++) {
+  for (let tentativa = 0; tentativa < 2; tentativa++) {
     try {
-      const r = await fetch(url, { headers })
+      const r = await fetch(url, { headers, signal: AbortSignal.timeout(8000) })
       if (r.ok) {
         html = await r.text()
         break
       }
-      if (tentativa < 2) {
-        await new Promise(rs => setTimeout(rs, 2000 * (tentativa + 1)))
+      if (tentativa < 1) {
+        await new Promise(rs => setTimeout(rs, 1000 * (tentativa + 1)))
       }
     } catch {
-      if (tentativa < 2) {
-        await new Promise(rs => setTimeout(rs, 2000 * (tentativa + 1)))
+      if (tentativa < 1) {
+        await new Promise(rs => setTimeout(rs, 1000 * (tentativa + 1)))
       }
     }
   }
@@ -264,19 +264,19 @@ async function buscarFundamentus(
     : `https://www.fundamentus.com.br/proventos.php?papel=${ticker.toUpperCase()}&tipo=2`
 
   let html = ''
-  for (let tentativa = 0; tentativa < 3; tentativa++) {
+  for (let tentativa = 0; tentativa < 2; tentativa++) {
     try {
-      const r = await fetch(url, { headers })
+      const r = await fetch(url, { headers, signal: AbortSignal.timeout(8000) })
       if (r.ok) {
         html = await r.text()
         break
       }
-      if (tentativa < 2) {
-        await new Promise(rs => setTimeout(rs, 3000 * (tentativa + 1)))
+      if (tentativa < 1) {
+        await new Promise(rs => setTimeout(rs, 1500 * (tentativa + 1)))
       }
     } catch {
-      if (tentativa < 2) {
-        await new Promise(rs => setTimeout(rs, 3000 * (tentativa + 1)))
+      if (tentativa < 1) {
+        await new Promise(rs => setTimeout(rs, 1500 * (tentativa + 1)))
       }
     }
   }
@@ -348,11 +348,13 @@ async function buscarStatusInvestProventos(
   const headers = { 'User-Agent': UA }
 
   const buscarUrl = async (url: string): Promise<any[]> => {
-    for (let tentativa = 0; tentativa < 3; tentativa++) {
+    for (let tentativa = 0; tentativa < 2; tentativa++) {
       try {
-        const r = await fetch(url, { headers })
+        const r = await fetch(url, { headers, signal: AbortSignal.timeout(8000) })
         if (r.status === 429 || r.status === 503) {
-          await new Promise(rs => setTimeout(rs, 15000 * (tentativa + 1)))
+          if (tentativa < 1) {
+            await new Promise(rs => setTimeout(rs, 2000 * (tentativa + 1)))
+          }
           continue
         }
         if (r.ok) {
@@ -360,8 +362,8 @@ async function buscarStatusInvestProventos(
           return j?.assetEarningsModels || []
         }
       } catch {
-        if (tentativa < 2) {
-          await new Promise(rs => setTimeout(rs, 3000 * (tentativa + 1)))
+        if (tentativa < 1) {
+          await new Promise(rs => setTimeout(rs, 1500 * (tentativa + 1)))
         }
       }
     }
@@ -475,7 +477,7 @@ async function processarTicker(
   userId: string,
   ticker: string,
   snapshotsPorCorretora: Map<number | null, Snapshot[]>,
-  mapaExistentesPorTicker: Map<string, Map<string, any>>,
+  mapaExistentesPorTicker: Map<string, { porChaveUnica: Map<string, any>; porChaveCorr: Map<string, any> }>,
   inicioBusca: Date,
   hojeLimite: Date,
   defaultCorretoraId: number | null = null,
@@ -501,7 +503,11 @@ async function processarTicker(
       return resultado
     }
 
-    const mapaExistentes = mapaExistentesPorTicker.get(ticker) || new Map<string, any>()
+    const infoExistentes = mapaExistentesPorTicker.get(ticker) || {
+      porChaveUnica: new Map<string, any>(),
+      porChaveCorr: new Map<string, any>(),
+    }
+    const { porChaveUnica, porChaveCorr } = infoExistentes
     const novosRegistros: any[] = []
 
     for (const prov of proventos) {
@@ -536,27 +542,33 @@ async function processarTicker(
       const dataPagISO = `${yyyy}-${mm}-${dd}`
       const dataExISO = `${prov.data_ex.getFullYear()}-${String(prov.data_ex.getMonth() + 1).padStart(2, '0')}-${String(prov.data_ex.getDate()).padStart(2, '0')}`
 
-      for (let idx = 0; idx < custodias.length; idx++) {
-        const item = custodias[idx]
+      // Consolida custódias caso mais de uma entrada aponte para a mesma corretora (ex.: null -> defaultCorretoraId)
+      const custodiasConsolidadas = new Map<number | null, number>()
+      for (const item of custodias) {
         const targetCorrId = item.corretoraId || defaultCorretoraId
-        const nomeCorretora = targetCorrId ? (mapaCorretoras.get(targetCorrId) || '') : ''
+        custodiasConsolidadas.set(
+          targetCorrId,
+          (custodiasConsolidadas.get(targetCorrId) || 0) + item.qtde
+        )
+      }
+      const listaCustodias = Array.from(custodiasConsolidadas.entries()).map(([corretoraId, qtde]) => ({
+        corretoraId,
+        qtde,
+      }))
 
-        // Se houver mais de uma corretora com custódia, e este não for o primeiro item,
-        // adiciona o nome da corretora ao tipo_provento para não violar a unique constraint
-        // (user_id, ticker, data_pagamento, tipo_provento)
-        let tipoFinal = prov.tipo
-        if (custodias.length > 1 && idx > 0 && nomeCorretora) {
-          tipoFinal = `${prov.tipo} (${nomeCorretora})`
-        }
+      for (let idx = 0; idx < listaCustodias.length; idx++) {
+        const item = listaCustodias[idx]
+        const targetCorrId = item.corretoraId
+        const corrKey = targetCorrId ? String(targetCorrId) : 'null'
+        const nomeCorretora = targetCorrId ? (mapaCorretoras.get(Number(targetCorrId)) || '') : ''
 
-        const chave = `${dataPagISO}_${prov.tipo.toUpperCase()}_${targetCorrId ? String(targetCorrId) : 'null'}`
-        const chaveFinal = `${dataPagISO}_${tipoFinal.toUpperCase()}_${targetCorrId ? String(targetCorrId) : 'null'}`
+        const chaveCorr = `${dataPagISO}_${prov.tipo.toUpperCase()}_${corrKey}`
+        const regExistente = porChaveCorr.get(chaveCorr)
 
-        const regExistente = mapaExistentes.get(chave) || mapaExistentes.get(chaveFinal)
         if (regExistente) {
-          // Se já existe, verifica se o valor unitário pode ser calibrado com a alta precisão
+          // Se já existe para essa corretora, verifica se o valor unitário pode ser calibrado com a alta precisão
           const unitExistente = Number(regExistente.valor_unitario) || 0
-          if (Math.abs(unitExistente - prov.valor_unitario) > 0.0001 && prov.valor_unitario > 0) {
+          if (Math.abs(unitExistente - prov.valor_unitario) > 0.0001 && prov.valor_unitario > 0 && regExistente.id) {
             const qtdeExistente = Number(regExistente.quantidade) || item.qtde
             const novoValor = Math.round(qtdeExistente * prov.valor_unitario * 100) / 100
             await supabase.from('dividendos').update({
@@ -568,6 +580,25 @@ async function processarTicker(
           } else {
             resultado.duplicados += 1
           }
+          continue
+        }
+
+        // Escolhe um tipo_provento que não colida com a unique constraint (user_id, ticker, data_pagamento, tipo_provento)
+        const candidatosTipo: string[] = []
+        if (!(listaCustodias.length > 1 && idx > 0 && nomeCorretora)) {
+          candidatosTipo.push(prov.tipo)
+        }
+        if (nomeCorretora) {
+          candidatosTipo.push(`${prov.tipo} (${nomeCorretora})`)
+        }
+        candidatosTipo.push(`${prov.tipo} (C${corrKey})`)
+
+        const tipoFinal = candidatosTipo.find(
+          tp => !porChaveUnica.has(`${dataPagISO}_${tp.toUpperCase()}`)
+        )
+
+        if (!tipoFinal) {
+          resultado.duplicados += 1
           continue
         }
 
@@ -587,15 +618,30 @@ async function processarTicker(
           corretora_id: targetCorrId,
         })
 
-        mapaExistentes.set(chave, { valor_unitario: prov.valor_unitario, quantidade: item.qtde })
-        mapaExistentes.set(chaveFinal, { valor_unitario: prov.valor_unitario, quantidade: item.qtde })
+        const regStub = { valor_unitario: prov.valor_unitario, quantidade: item.qtde }
+        porChaveUnica.set(`${dataPagISO}_${tipoFinal.toUpperCase()}`, regStub)
+        porChaveCorr.set(chaveCorr, regStub)
       }
     }
 
     if (novosRegistros.length > 0) {
       const { error } = await supabase.from('dividendos').insert(novosRegistros)
       if (error) {
-        resultado.erro = `Erro ao gravar: ${error.message}`
+        // Fallback linha a linha para que 1 registro problemático não bloqueie os demais meses
+        let inseridos = 0
+        const errosLinha: string[] = []
+        for (const reg of novosRegistros) {
+          const { error: errItem } = await supabase.from('dividendos').insert(reg)
+          if (errItem) {
+            errosLinha.push(errItem.message)
+          } else {
+            inseridos += 1
+          }
+        }
+        resultado.novos = inseridos
+        if (errosLinha.length > 0 && inseridos === 0) {
+          resultado.erro = `Erro ao gravar: ${errosLinha[0]}`
+        }
       } else {
         resultado.novos = novosRegistros.length
       }
@@ -663,22 +709,39 @@ serve(async (req) => {
     const historico = construirHistoricoPosicoesPorCorretora(operacoes)
     const tickers = Array.from(historico.keys()).sort()
 
-    // 3) Carrega dividendos já registrados (dedup + recalibração de precisão)
-    const { data: divsRaw } = await supabase
-      .from('dividendos')
-      .select('id, ticker, data_pagamento, tipo_provento, corretora_id, valor_unitario, quantidade, valor')
-      .eq('user_id', userId)
+    // 3) Carrega TODOS os dividendos já registrados (paginado para evitar limite de 1000 linhas)
+    const divsRaw: any[] = []
+    for (let from = 0; ; from += 1000) {
+      const { data: pagina, error: errDivs } = await supabase
+        .from('dividendos')
+        .select('id, ticker, data_pagamento, tipo_provento, corretora_id, valor_unitario, quantidade, valor')
+        .eq('user_id', userId)
+        .order('data_pagamento', { ascending: false })
+        .range(from, from + 999)
+      if (errDivs || !pagina || pagina.length === 0) break
+      divsRaw.push(...pagina)
+      if (pagina.length < 1000) break
+    }
 
-    const mapaExistentesPorTicker = new Map<string, Map<string, any>>()
-    if (divsRaw) {
-      for (const d of divsRaw) {
-        const tk = String(d.ticker).toUpperCase()
-        if (!mapaExistentesPorTicker.has(tk)) mapaExistentesPorTicker.set(tk, new Map())
-        const dataISO = String(d.data_pagamento).slice(0, 10)
-        const tipo = String(d.tipo_provento || 'RENDIMENTO').toUpperCase()
-        const corr = d.corretora_id ? String(d.corretora_id) : 'null'
-        mapaExistentesPorTicker.get(tk)!.set(`${dataISO}_${tipo}_${corr}`, d)
+    const mapaExistentesPorTicker = new Map<
+      string,
+      { porChaveUnica: Map<string, any>; porChaveCorr: Map<string, any> }
+    >()
+    for (const d of divsRaw) {
+      const tk = String(d.ticker).toUpperCase()
+      if (!mapaExistentesPorTicker.has(tk)) {
+        mapaExistentesPorTicker.set(tk, {
+          porChaveUnica: new Map(),
+          porChaveCorr: new Map(),
+        })
       }
+      const maps = mapaExistentesPorTicker.get(tk)!
+      const dataISO = String(d.data_pagamento).slice(0, 10)
+      const tipo = String(d.tipo_provento || 'RENDIMENTO').toUpperCase()
+      const baseTipo = tipo.replace(/\s*\([^)]*\)/g, '').trim()
+      const corr = d.corretora_id ? String(d.corretora_id) : 'null'
+      maps.porChaveUnica.set(`${dataISO}_${tipo}`, d)
+      maps.porChaveCorr.set(`${dataISO}_${baseTipo}_${corr}`, d)
     }
 
     // 4) Janela de busca: últimos 365 dias
@@ -711,9 +774,9 @@ serve(async (req) => {
       /* segue com null se houver falha */
     }
 
-    // 5) Processa tickers em paralelo (3 de cada vez)
+    // 5) Processa tickers em paralelo (5 de cada vez)
     const resultados: ResultadoTicker[] = []
-    const PARALELO = 3
+    const PARALELO = 5
 
     for (let i = 0; i < tickers.length; i += PARALELO) {
       const lote = tickers.slice(i, i + PARALELO)
@@ -731,9 +794,9 @@ serve(async (req) => {
       )
       resultados.push(...r)
 
-      // Sleep entre lotes para respeitar rate limits
+      // Sleep curto entre lotes para respeitar rate limits
       if (i + PARALELO < tickers.length) {
-        await new Promise((rs) => setTimeout(rs, 500))
+        await new Promise((rs) => setTimeout(rs, 250))
       }
     }
 
