@@ -58,10 +58,10 @@ export default function Corretoras() {
       if (error) throw error
       setCorretoras(corrs || [])
 
-      // Sincroniza e avalia dividendos de acordo com as datas das operações
+      // Sincroniza e avalia dividendos em segundo plano sem travar a abertura da tela
       try {
         const [divsRaw, opsRaw] = await Promise.all([
-          supabase.from('dividendos').select('id, valor, data_pagamento, data_ex, ticker, corretora_id, quantidade').eq('user_id', user.id),
+          supabase.from('dividendos').select('id, valor, valor_unitario, tipo_provento, data_pagamento, data_ex, ticker, corretora_id, quantidade').eq('user_id', user.id),
           supabase.from('operacoes').select('ticker, data, quantidade, operacao, corretora_id').eq('user_id', user.id),
         ])
         const { divergencias, salvarNoBanco } = avaliarDividendosCorretora(
@@ -70,7 +70,7 @@ export default function Corretoras() {
           corrs || []
         )
         if (divergencias.length > 0) {
-          await salvarNoBanco()
+          salvarNoBanco().catch(errSync => console.warn('Aviso ao sincronizar dividendos:', errSync))
         }
       } catch (errSync) {
         console.warn('Aviso ao sincronizar dividendos:', errSync)
@@ -104,7 +104,7 @@ export default function Corretoras() {
     setSincronizandoDivs(true)
     try {
       const [divsRaw, opsRaw] = await Promise.all([
-        supabase.from('dividendos').select('id, valor, data_pagamento, data_ex, ticker, corretora_id, quantidade').eq('user_id', user.id),
+        supabase.from('dividendos').select('id, valor, valor_unitario, tipo_provento, data_pagamento, data_ex, ticker, corretora_id, quantidade').eq('user_id', user.id),
         supabase.from('operacoes').select('ticker, data, quantidade, operacao, corretora_id').eq('user_id', user.id),
       ])
 
