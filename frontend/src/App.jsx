@@ -14,6 +14,7 @@ import Corretoras from './pages/Corretoras'
 import Aportes from './pages/Aportes'
 import Patrimonio from './pages/Patrimonio'
 import Configuracoes from './pages/Configuracoes'
+import ChatIAWidget from './components/ChatIAWidget'
 
 function ProtectedRoute({ children }) {
   const { user, loading } = useAuth()
@@ -52,6 +53,7 @@ export default function App() {
                 <Route path="/" element={<Navigate to="/dashboard" replace />} />
                 <Route path="*" element={<Navigate to="/dashboard" replace />} />
               </Routes>
+              <ChatIAWidget />
             </BrowserRouter>
           </CorretoraProvider>
         </AuthProvider>
